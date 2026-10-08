@@ -107,6 +107,17 @@ DEBUG_LOG="$WORKDIR/debug.log"
 
 dbg() { [ "$DEBUG" = "1" ] && printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$DEBUG_LOG"; return 0; }
 
+STATE_FILE="$WORKDIR/state"
+# Stan dla frontendów (menu bar Raycasta): JSON {state,pid,since,msg}, state = idle|recording|transcribing|error.
+set_state() { # $1 = stan, $2 = komunikat, $3 = pid procesu do pilnowania (domyślnie ten silnik)
+  local msg; msg=$(printf '%s' "${2:-}" | tr -d '"\\\n')
+  printf '{"state":"%s","pid":%s,"since":%s,"msg":"%s"}\n' "$1" "${3:-$$}" "$(date +%s)" "$msg" \
+    > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+state_name() { sed -n 's/.*"state":"\([a-z]*\)".*/\1/p' "$STATE_FILE" 2>/dev/null; }
+# Wyjście w trakcie transkrypcji bez rozstrzygnięcia = padła, nie "wciąż trwa".
+on_stop_exit() { [ "$(state_name)" = transcribing ] && set_state error "Transkrypcja nieudana"; return 0; }
+
 notify() { # $1 = treść, $2 = (opcjonalnie) nazwa dźwięku
   if [ -n "${2:-}" ]; then
     osascript -e "display notification \"$1\" with title \"VoiceType\" sound name \"$2\"" >/dev/null 2>&1 || true
@@ -224,11 +235,13 @@ transcribe_local() {
   ensure_vad_model && { args+=(--vad --vad-model "$VAD_MODEL" --vad-speech-pad-ms 200); vad_on=1; }
   [ -n "$PROMPT" ] && args+=(--prompt "$PROMPT")
   dbg "transcribe_local: vad=$vad_on args=[${args[*]}]"
+  local rc
   if [ "$DEBUG" = "1" ]; then
-    whisper-cli "${args[@]}" >> "$WORKDIR/debug-whisper.log" 2>&1
+    whisper-cli "${args[@]}" >> "$WORKDIR/debug-whisper.log" 2>&1; rc=$?
   else
-    whisper-cli "${args[@]}" >/dev/null 2>&1
+    whisper-cli "${args[@]}" >/dev/null 2>&1; rc=$?
   fi
+  [ "$rc" -eq 0 ] || { notify "Whisper: transkrypcja nieudana ❌"; return 1; }
   cat "$OUT.txt" 2>/dev/null
 }
 
@@ -323,8 +336,9 @@ main() {
     for _ in $(seq 1 50); do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done
     kill -KILL "$PID" 2>/dev/null || true
     rm -f "$PIDFILE"
+    set_state transcribing   # od razu: recorder już nie żyje, frontend nie może tego wziąć za awarię
 
-    if [ ! -s "$WAV" ]; then dbg "STOP: brak $WAV"; notify "Brak nagrania 🤷"; exit 0; fi
+    if [ ! -s "$WAV" ]; then dbg "STOP: brak $WAV"; set_state error "Brak nagrania"; notify "Brak nagrania 🤷"; exit 0; fi
 
     # Straż ciszy: martwe/wirtualne urządzenie (albo brak zgody na mikrofon) daje ~ -91 dB.
     # Bez tego Whisper na ciszy HALUCYNUJE (klasyczne "Dziękuję za uwagę."). Próg -70 dB.
@@ -341,9 +355,11 @@ main() {
     fi
     if [ -n "$MAXVOL" ] && awk "BEGIN{exit !($MAXVOL < -70)}"; then
       dbg "STOP: straż ciszy zadziałała (${MAXVOL}dB < -70dB) -> abort"
+      set_state error "Cisza z '$DEV_USED' (${MAXVOL} dB)"
       notify "🔇 Cisza z '$DEV_USED' (${MAXVOL} dB) — sprawdź mikrofon / zgodę na Mikrofon"
       exit 0
     fi
+    trap on_stop_exit EXIT
     notify "⏳ Transkrybuję… (${DEV_USED})"
 
     case "$BACKEND" in
@@ -351,7 +367,7 @@ main() {
       cloud|openai|groq) RAW=$(transcribe_cloud)      || exit 1 ;;
       deepgram)          RAW=$(transcribe_deepgram)   || exit 1 ;;
       elevenlabs)        RAW=$(transcribe_elevenlabs) || exit 1 ;;
-      *)                 RAW=$(transcribe_local) ;;   # whisper / local (domyślnie)
+      *)                 RAW=$(transcribe_local)      || exit 1 ;;   # whisper / local (domyślnie)
     esac
     dbg "STOP: backend=$BACKEND RAW=[$RAW]"
 
@@ -376,8 +392,10 @@ main() {
       # Rozróżniamy to od zwykłego "nic nie powiedziałeś", bo user ma wtedy zrobić coś innego (retry).
       if grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then
         dbg "STOP: wykryto sygnaturę uszkodzonego strumienia audio (avfoundation/USB bit-depth glitch)"
+        set_state error "Błąd przechwytywania audio z mikrofonu (USB)"
         notify "⚠️ Błąd przechwytywania audio z mikrofonu (USB) — spróbuj nagrać ponownie"
       else
+        set_state idle "Nic nie rozpoznano"
         notify "Nic nie rozpoznano 🤷"
       fi
       exit 0
@@ -390,6 +408,7 @@ main() {
       if [ $rc -eq 0 ]; then
         TEXT="$FORMATTED"
       elif [ $rc -eq 2 ]; then
+        set_state error "Nieznany format: $STOP_FORMAT"
         exit 0   # nieznany preset — format_llm już zanotyfikował błąd, nic nie wklejaj
       else
         notify "⚠️ formatowanie nieudane — wklejono surowy tekst"
@@ -400,6 +419,7 @@ main() {
     if [ "$PASTE" = "1" ]; then
       osascript -e 'tell application "System Events" to keystroke "v" using command down' >/dev/null 2>&1 || true
     fi
+    set_state idle
     notify "✅ ${TEXT:0:90}"
     printf '%s' "$TEXT"   # czysty transkrypt na stdout (dla Raycasta / pipe'ów)
     exit 0
@@ -424,6 +444,7 @@ main() {
     -f avfoundation -i "$MIC" -ar 16000 -ac 1 -y "$WAV" >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
   REC_PID=$!
   echo "$REC_PID" > "$PIDFILE"
+  set_state recording "" "$REC_PID"
   notify "🎙️ Nagrywam z '${MIC#:}'… (hotkey = stop)" "Tink"
 
   # Wczesne ostrzeżenie o uszkodzonym strumieniu (patrz komentarz przy ffmpeg-rec.log wyżej):
@@ -432,6 +453,7 @@ main() {
   ( sleep 1.5
     if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null \
        && grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then
+      set_state error "Błąd audio USB — przerwij i nagraj ponownie" "$REC_PID"
       notify "⚠️ Błąd audio USB — przerwij i nagraj ponownie (hotkey = stop)" "Basso"
     fi
   ) &

@@ -18,13 +18,15 @@ jobs:
       - name: ShellCheck scripts
         run: shellcheck install.sh engine/voice-type.sh
       - name: ShellCheck the test scripts themselves
-        run: shellcheck engine/voice-type.test.sh engine/voice-type-format.test.sh engine/voice-type-local.test.sh
+        run: shellcheck engine/voice-type.test.sh engine/voice-type-format.test.sh engine/voice-type-local.test.sh engine/voice-type-state.test.sh
       - name: Unit tests (resolve_auto_mic)
         run: bash engine/voice-type.test.sh
       - name: Unit tests (format_llm)
         run: bash engine/voice-type-format.test.sh
       - name: Unit tests (transcribe_local)
         run: bash engine/voice-type-local.test.sh
+      - name: Unit tests (state file)
+        run: bash engine/voice-type-state.test.sh
 
   powershell:
     runs-on: ubuntu-latest
@@ -61,6 +63,8 @@ jobs:
       - run: npm ci
       - name: Sync engine into assets
         run: npm run sync-engine
+      - name: Unit tests (menu bar status logic)
+        run: npm test
       - name: Type-check
         run: npx tsc --noEmit
       - name: ESLint

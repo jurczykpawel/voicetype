@@ -8,7 +8,7 @@ alternative to SuperWhisper: no subscription, no API, no cloud, works offline.
 Two ways to drive it, same engine:
 
 - **Keyboard Maestro** — global Hyper+Space hotkey (toggle).
-- **Raycast** — `Toggle Dictation` + `Dictation History` commands.
+- **Raycast** — `Toggle Dictation` + `Dictation History` commands, plus an optional `Dictation Status` menu bar indicator (recording / transcribing / what went wrong).
 
 ## Install (one-liner)
 
@@ -180,7 +180,7 @@ voicetype/
 ├── install.sh              # macOS one-liner installer
 ├── engine/voice-type.sh    # the core (canonical) — toggle record → transcribe → paste
 ├── keyboard-maestro/        # importable .kmmacros (Hyper+Space)
-├── raycast/                 # Raycast extension (Toggle Dictation + Dictation History)
+├── raycast/                 # Raycast extension (Toggle Dictation + Dictation History + Dictation Status)
 └── windows/                 # PowerShell engine + AutoHotkey hotkey + install.ps1 (experimental)
 ```
 

@@ -12,7 +12,7 @@ import {
   Alert,
 } from "@raycast/api";
 import { useEffect, useState } from "react";
-import { HistoryItem, HISTORY_KEY } from "./toggle";
+import { HistoryItem, HISTORY_KEY } from "./dictation";
 
 export default function History() {
   const [items, setItems] = useState<HistoryItem[]>([]);

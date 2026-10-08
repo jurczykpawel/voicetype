@@ -10,6 +10,8 @@
 - Optional `--format <preset>` post-processing: run the transcript through any OpenAI-compatible chat-completions endpoint (cloud like Groq/OpenAI, or local like Ollama/LM Studio) before pasting — e.g. `--format email` turns free-form dictation into a ready-to-paste email. Presets are plain-text system-prompt files in `~/.voicetype/prompts/`; ships with a default `email` preset. Falls back to the raw transcript on any formatting failure.
 - Personal mic override: `VOICETYPE_MIC_PRIORITY`/`VOICETYPE_MIC_AVOID` let you pin a preferred microphone ahead of the macOS system default, and demote another to a last resort — useful when you have multiple inputs (e.g. a desk mic and Bluetooth headset) and don't want macOS's current default to decide.
 - Local backend no longer feeds previous text back into each decoding window (`-mc 0`), which stops whisper.cpp from skipping whole stretches of speech.
+- Dictation Status menu bar command (Raycast): shows recording / transcribing, and reports a crashed recorder, a dead transcription or an engine error with a Dismiss action. The engine writes its state to `<workdir>/state`, so other frontends can read it too. A failing local `whisper-cli` is now reported instead of showing "nothing recognized".
+- Raycast: engine timeout raised from 2 to 10 minutes so long dictations are not killed mid-transcription.
 - Custom vocabulary prompt to bias spelling of names/terms.
 - Preferences: backend, language, microphone, custom vocabulary, model path, cloud + Deepgram + ElevenLabs keys, auto-paste.
 - 100% local and offline by default — no API, no subscription required.

@@ -23,6 +23,14 @@
       "mode": "no-view"
     },
     {
+      "name": "status",
+      "title": "Dictation Status",
+      "subtitle": "VoiceType",
+      "description": "Menu bar indicator: recording, transcribing, or what went wrong.",
+      "mode": "menu-bar",
+      "interval": "10s"
+    },
+    {
       "name": "history",
       "title": "Dictation History",
       "subtitle": "VoiceType",
@@ -149,6 +157,7 @@
     "sync-engine": "cp ../engine/voice-type.sh assets/voice-type.sh && chmod +x assets/voice-type.sh",
     "build": "npm run sync-engine && ray build",
     "dev": "npm run sync-engine && ray develop",
+    "test": "node --experimental-strip-types --test \"test/*.test.mts\"",
     "lint": "ray lint",
     "fix-lint": "ray lint --fix",
     "publish": "ray publish"
