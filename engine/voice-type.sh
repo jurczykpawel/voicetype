@@ -99,7 +99,12 @@ PROMPTS_DIR="${VOICETYPE_PROMPTS_DIR:-$HOME/.voicetype/prompts}"
 # live (opcjonalne, off domyślnie)
 LIVE="${VOICETYPE_LIVE:-0}"
 INPUT_FILE="${VOICETYPE_INPUT_FILE:-}"
-LIVE_SEGMENTER="${VOICETYPE_LIVE_SEGMENTER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/live_segment.py}"
+_self="${BASH_SOURCE[0]}"   # engine bywa uruchamiany przez dowiązanie; segmenter leży obok prawdziwego pliku
+while [ -L "$_self" ]; do
+  _target=$(readlink "$_self")
+  case "$_target" in /*) _self="$_target" ;; *) _self="$(dirname "$_self")/$_target" ;; esac
+done
+LIVE_SEGMENTER="${VOICETYPE_LIVE_SEGMENTER:-$(cd "$(dirname "$_self")" && pwd)/live_segment.py}"
 # debug (opcjonalne, off domyślnie — zero zmiany zachowania)
 DEBUG="${VOICETYPE_DEBUG:-0}"
 # deepgram

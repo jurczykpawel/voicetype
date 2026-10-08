@@ -24,6 +24,11 @@ PASTES="$VOICETYPE_DIR/pastes"; CLIP="$VOICETYPE_DIR/clip"
 pbcopy() { cat > "$CLIP"; }
 osascript() { cat "$CLIP" >> "$PASTES"; echo "|" >> "$PASTES"; }   # "Cmd+V": zapisuje, co aktualnie jest w schowku
 
+# 0. engine uruchamiany przez dowiązanie (np. z innego katalogu) znajduje segmenter obok prawdziwego pliku.
+ln -s "$PWD/voice-type.sh" "$VOICETYPE_DIR/linked-engine.sh"
+FOUND=$(VOICETYPE_DIR="$VOICETYPE_DIR/x" bash -c 'source "$1"; echo "$LIVE_SEGMENTER"' _ "$VOICETYPE_DIR/linked-engine.sh")
+assert_eq "segmenter is found next to the real engine file" "$PWD/live_segment.py" "$FOUND"
+
 # 1. worker: segmenty w kolejności, bez wklejania pustych/śmieciowych.
 rm -rf "$LIVE_DIR"; mkdir -p "$LIVE_DIR"; : > "$PASTES"
 touch "$LIVE_DIR/seg-0001.wav" "$LIVE_DIR/seg-0002.wav" "$LIVE_DIR/seg-0003.wav" "$LIVE_DIR/done"
