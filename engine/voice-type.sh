@@ -32,6 +32,9 @@
 #   VOICETYPE_FORMAT    preset formatowania LLM po transkrypcji (np. 'email'); można też podać
 #                       jako argument CLI: --format <nazwa>. Puste (domyślnie) = brak formatowania,
 #                       zero zmiany zachowania i zero dodatkowego opóźnienia/kosztu.
+#   VOICETYPE_DEBUG     1 = pisz diagnostykę do $VOICETYPE_DIR/debug.log (mic, głośność, surowy
+#                       stderr ffmpeg/whisper-cli, RAW/TEXT transkryptu). Domyślnie 0 = brak zmiany
+#                       zachowania/narzutu. Do debugowania „nic nie rozpoznano” mimo mówienia.
 #
 # format (opcjonalne post-processing przez LLM zgodny z OpenAI /chat/completions):
 #   VOICETYPE_FORMAT_URL    endpoint (domyślnie Groq; ustaw na lokalny serwer np. Ollama/LM Studio)
@@ -89,6 +92,8 @@ FORMAT="${VOICETYPE_FORMAT:-}"
 FORMAT_URL="${VOICETYPE_FORMAT_URL:-https://api.groq.com/openai/v1/chat/completions}"
 FORMAT_MODEL="${VOICETYPE_FORMAT_MODEL:-llama-3.3-70b-versatile}"
 PROMPTS_DIR="${VOICETYPE_PROMPTS_DIR:-$HOME/.voicetype/prompts}"
+# debug (opcjonalne, off domyślnie — zero zmiany zachowania)
+DEBUG="${VOICETYPE_DEBUG:-0}"
 # deepgram
 DEEPGRAM_MODEL="${VOICETYPE_DEEPGRAM_MODEL:-nova-3}"
 # elevenlabs
@@ -98,6 +103,9 @@ mkdir -p "$WORKDIR"
 PIDFILE="$WORKDIR/ffmpeg.pid"
 WAV="$WORKDIR/rec.wav"
 OUT="$WORKDIR/out"   # whisper-cli -of -> $OUT.txt
+DEBUG_LOG="$WORKDIR/debug.log"
+
+dbg() { [ "$DEBUG" = "1" ] && printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$DEBUG_LOG"; return 0; }
 
 notify() { # $1 = treść, $2 = (opcjonalnie) nazwa dźwięku
   if [ -n "${2:-}" ]; then
@@ -211,9 +219,15 @@ is_phantom() {
 transcribe_local() {
   local args=(-m "$MODEL" -f "$WAV" -l "$LANG_CODE" -nt -np -otxt -of "$OUT")
   # pad 200ms: default 30ms clips short words (single-letter "w"/"z") at segment edges
-  ensure_vad_model && args+=(--vad --vad-model "$VAD_MODEL" --vad-speech-pad-ms 200)
+  local vad_on=0
+  ensure_vad_model && { args+=(--vad --vad-model "$VAD_MODEL" --vad-speech-pad-ms 200); vad_on=1; }
   [ -n "$PROMPT" ] && args+=(--prompt "$PROMPT")
-  whisper-cli "${args[@]}" >/dev/null 2>&1
+  dbg "transcribe_local: vad=$vad_on args=[${args[*]}]"
+  if [ "$DEBUG" = "1" ]; then
+    whisper-cli "${args[@]}" >> "$WORKDIR/debug-whisper.log" 2>&1
+  else
+    whisper-cli "${args[@]}" >/dev/null 2>&1
+  fi
   cat "$OUT.txt" 2>/dev/null
 }
 
@@ -299,6 +313,7 @@ main() {
       *) shift ;;
     esac
   done
+  dbg "=== invocation argv=[$*] ==="
 
   # ── Gałąź STOP: trwa nagrywanie -> zakończ i transkrybuj ──────────────────────
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
@@ -308,14 +323,23 @@ main() {
     kill -KILL "$PID" 2>/dev/null || true
     rm -f "$PIDFILE"
 
-    if [ ! -s "$WAV" ]; then notify "Brak nagrania 🤷"; exit 0; fi
+    if [ ! -s "$WAV" ]; then dbg "STOP: brak $WAV"; notify "Brak nagrania 🤷"; exit 0; fi
 
     # Straż ciszy: martwe/wirtualne urządzenie (albo brak zgody na mikrofon) daje ~ -91 dB.
     # Bez tego Whisper na ciszy HALUCYNUJE (klasyczne "Dziękuję za uwagę."). Próg -70 dB.
     DEV_USED=$(cat "$WORKDIR/mic" 2>/dev/null || echo "${MIC#:}")
     MAXVOL=$(ffmpeg -hide_banner -i "$WAV" -af volumedetect -f null - 2>&1 \
              | sed -n 's/.*max_volume: \(-*[0-9.]*\) dB/\1/p')
+    if [ "$DEBUG" = "1" ]; then
+      DUR=$(ffprobe -hide_banner -i "$WAV" 2>&1 | sed -n 's/.*Duration: \([0-9:.]*\),.*/\1/p')
+      MAXVOL_HEAD=$(ffmpeg -hide_banner -ss 0 -t 0.5 -i "$WAV" -af volumedetect -f null - 2>&1 \
+                    | sed -n 's/.*max_volume: \(-*[0-9.]*\) dB/\1/p')
+      MAXVOL_TAIL=$(ffmpeg -hide_banner -sseof -0.5 -i "$WAV" -af volumedetect -f null - 2>&1 \
+                    | sed -n 's/.*max_volume: \(-*[0-9.]*\) dB/\1/p')
+      dbg "STOP: mic=$DEV_USED wav_duration=$DUR maxvol_whole=${MAXVOL}dB maxvol_first500ms=${MAXVOL_HEAD}dB maxvol_last500ms=${MAXVOL_TAIL}dB"
+    fi
     if [ -n "$MAXVOL" ] && awk "BEGIN{exit !($MAXVOL < -70)}"; then
+      dbg "STOP: straż ciszy zadziałała (${MAXVOL}dB < -70dB) -> abort"
       notify "🔇 Cisza z '$DEV_USED' (${MAXVOL} dB) — sprawdź mikrofon / zgodę na Mikrofon"
       exit 0
     fi
@@ -328,6 +352,7 @@ main() {
       elevenlabs)        RAW=$(transcribe_elevenlabs) || exit 1 ;;
       *)                 RAW=$(transcribe_local) ;;   # whisper / local (domyślnie)
     esac
+    dbg "STOP: backend=$BACKEND RAW=[$RAW]"
 
     TEXT=$(printf '%s' "$RAW" \
            | sed -e 's/\[BLANK_AUDIO\]//g' -e 's/\[.*\]//g' \
@@ -336,7 +361,27 @@ main() {
 
     # Całe wyjście to fantom Whispera z ciszy (VAD go zwykle ubija, to siatka bezpieczeństwa
     # także dla backendów chmurowych bez VAD) -> nie wklejaj.
-    if [ -z "$TEXT" ] || is_phantom "$TEXT"; then notify "Nic nie rozpoznano 🤷"; exit 0; fi
+    if [ -z "$TEXT" ] || is_phantom "$TEXT"; then
+      dbg "STOP: TEXT=[$TEXT] pusty-lub-fantom -> 'Nic nie rozpoznano'"
+      if [ "$DEBUG" = "1" ]; then
+        FAILTS=$(date '+%Y%m%d-%H%M%S')
+        cp "$WAV" "$WORKDIR/debug-fail-$FAILTS.wav" 2>/dev/null
+        cp "$WORKDIR/debug-whisper.log" "$WORKDIR/debug-fail-$FAILTS-whisper.log" 2>/dev/null
+        cp "$WORKDIR/ffmpeg-rec.log" "$WORKDIR/debug-fail-$FAILTS-ffmpeg-rec.log" 2>/dev/null
+        dbg "STOP: archiwizacja niepowodzenia -> debug-fail-$FAILTS.wav / -whisper.log / -ffmpeg-rec.log"
+      fi
+      # Znany bug avfoundation/USB audio: device zmienia bit-depth w locie, ffmpeg dekoduje
+      # strumień złym rozmiarem próbki -> cały plik to bajtowy śmieć, nie realna cisza/brak mowy.
+      # Rozróżniamy to od zwykłego "nic nie powiedziałeś", bo user ma wtedy zrobić coś innego (retry).
+      if grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then
+        dbg "STOP: wykryto sygnaturę uszkodzonego strumienia audio (avfoundation/USB bit-depth glitch)"
+        notify "⚠️ Błąd przechwytywania audio z mikrofonu (USB) — spróbuj nagrać ponownie"
+      else
+        notify "Nic nie rozpoznano 🤷"
+      fi
+      exit 0
+    fi
+    dbg "STOP: TEXT=[$TEXT]"
 
     STOP_FORMAT=$(cat "$WORKDIR/format" 2>/dev/null || true)
     if [ -n "$STOP_FORMAT" ]; then
@@ -366,13 +411,29 @@ main() {
     DEV_NAME=$(resolve_auto_mic)
     if [ -n "$DEV_NAME" ]; then MIC=":$DEV_NAME"; fi
   fi
+  dbg "START: resolved mic='${MIC#:}' priority='$MIC_PRIORITY' avoid='$MIC_AVOID' format='$FORMAT'"
   printf '%s' "${MIC#:}" > "$WORKDIR/mic"   # zapamiętaj urządzenie dla gałęzi STOP
   printf '%s' "$FORMAT" > "$WORKDIR/format"   # zapamiętaj wybrany preset dla gałęzi STOP
-  rm -f "$WAV" "$OUT.txt" "$PIDFILE"
-  nohup ffmpeg -nostdin -hide_banner -loglevel error \
-    -f avfoundation -i "$MIC" -ar 16000 -ac 1 -y "$WAV" >/dev/null 2>&1 &
-  echo $! > "$PIDFILE"
+  rm -f "$WAV" "$OUT.txt" "$PIDFILE" "$WORKDIR/ffmpeg-rec.log"
+  [ "$DEBUG" = "1" ] && rm -f "$WORKDIR/debug-whisper.log"
+  # stderr ffmpeg zawsze łapany (tanie): pozwala wykryć znany bug avfoundation/USB audio
+  # ("Invalid PCM packet... size 2 but at least 3 expected" — device raportuje 24-bit,
+  # dostarcza 16-bit; cały strumień to bajtowy śmieć -> Whisper na nim halucynuje/nic nie widzi).
+  nohup ffmpeg -nostdin -hide_banner -loglevel warning \
+    -f avfoundation -i "$MIC" -ar 16000 -ac 1 -y "$WAV" >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
+  REC_PID=$!
+  echo "$REC_PID" > "$PIDFILE"
   notify "🎙️ Nagrywam z '${MIC#:}'… (hotkey = stop)" "Tink"
+
+  # Wczesne ostrzeżenie o uszkodzonym strumieniu (patrz komentarz przy ffmpeg-rec.log wyżej):
+  # błąd sypie się co ~150-200ms, więc 1.5s wystarczy żeby złapać go zanim zmarnujesz nagranie.
+  # Osobny proces w tle -> START wraca natychmiast, to tylko dogania z opóźnieniem.
+  ( sleep 1.5
+    if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null \
+       && grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then
+      notify "⚠️ Błąd audio USB — przerwij i nagraj ponownie (hotkey = stop)" "Basso"
+    fi
+  ) &
   exit 0
 }
 
