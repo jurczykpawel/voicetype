@@ -95,7 +95,7 @@ export async function toggleDictation(opts: ToggleOptions): Promise<void> {
 
   await showHUD(stopping ? opts.transcribingHud : opts.recordingHud);
 
-  const env = {
+  const env: Record<string, string | undefined> = {
     ...process.env,
     PATH: `/opt/homebrew/bin:/usr/local/bin:${join(homedir(), ".local/bin")}:${process.env.PATH ?? ""}`,
     VOICETYPE_DIR: WORKDIR,
