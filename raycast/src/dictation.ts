@@ -109,9 +109,10 @@ export async function toggleDictation(opts: ToggleOptions): Promise<void> {
     VOICETYPE_CLOUD_MODEL: prefs.cloudModel || "",
     VOICETYPE_DEEPGRAM_KEY: prefs.deepgramKey || "",
     VOICETYPE_ELEVENLABS_KEY: prefs.elevenlabsKey || "",
-    VOICETYPE_LIVE: prefs.live ? "1" : "0",
     VOICETYPE_PASTE: prefs.paste ? "1" : "0",
   };
+  // Unchecked = follow ~/.voicetype/config (shared with Keyboard Maestro), so only an explicit "on" is forced.
+  if (prefs.live) env.VOICETYPE_LIVE = "1";
   const args = opts.format ? [ENGINE, "--format", opts.format] : [ENGINE];
 
   try {
