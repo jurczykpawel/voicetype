@@ -25,6 +25,7 @@ interface Prefs {
   cloudModel: string;
   deepgramKey: string;
   elevenlabsKey: string;
+  live: boolean;
   paste: boolean;
 }
 
@@ -108,6 +109,7 @@ export async function toggleDictation(opts: ToggleOptions): Promise<void> {
     VOICETYPE_CLOUD_MODEL: prefs.cloudModel || "",
     VOICETYPE_DEEPGRAM_KEY: prefs.deepgramKey || "",
     VOICETYPE_ELEVENLABS_KEY: prefs.elevenlabsKey || "",
+    VOICETYPE_LIVE: prefs.live ? "1" : "0",
     VOICETYPE_PASTE: prefs.paste ? "1" : "0",
   };
   const args = opts.format ? [ENGINE, "--format", opts.format] : [ENGINE];

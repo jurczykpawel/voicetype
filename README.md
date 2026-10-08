@@ -133,6 +133,15 @@ Set env vars in the Keyboard Maestro action, your shell, or Raycast preferences:
 | `VOICETYPE_FORMAT_KEY` | — | format: API key (falls back to `VOICETYPE_CLOUD_KEY`, then `GROQ_API_KEY`, then `OPENAI_API_KEY`). Leave empty for keyless local servers |
 | `VOICETYPE_PROMPTS_DIR` | `~/.voicetype/prompts` | format: directory of preset files (see below) |
 
+## Live mode (macOS, optional)
+
+By default the whole recording is transcribed after you stop. With `VOICETYPE_LIVE=1` (or the
+**Live mode** checkbox in the Raycast extension) every phrase closed by a pause (about 0.6 s) is
+transcribed and pasted while you keep talking, so stopping only finishes the last phrase. Needs
+`python3`; it works with every backend, and is off with `--format`. If live produces no text, stopping
+transcribes the whole recording as usual. Text is pasted at the cursor as you speak, so keep the focus
+in the target field. Cutting at pauses also keeps each piece short, which helps long dictations.
+
 ## Formatting presets
 
 Dictate free-form and get it auto-formatted before pasting — e.g. turn rambling speech into a

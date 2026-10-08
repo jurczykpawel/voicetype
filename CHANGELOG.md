@@ -12,6 +12,7 @@
 - Local backend no longer feeds previous text back into each decoding window (`-mc 0`), which stops whisper.cpp from skipping whole stretches of speech.
 - Dictation Status menu bar command (Raycast): shows recording / transcribing, and reports a crashed recorder, a dead transcription or an engine error with a Dismiss action. The engine writes its state to `<workdir>/state`, so other frontends can read it too. A failing local `whisper-cli` is now reported instead of showing "nothing recognized".
 - Raycast: engine timeout raised from 2 to 10 minutes so long dictations are not killed mid-transcription.
+- Live mode (macOS, opt-in via `VOICETYPE_LIVE=1` or the Raycast "Live mode" checkbox): each phrase closed by a pause is transcribed and pasted while you speak; stopping finishes only the last phrase, and falls back to the whole recording if live produced nothing.
 - Custom vocabulary prompt to bias spelling of names/terms.
 - Preferences: backend, language, microphone, custom vocabulary, model path, cloud + Deepgram + ElevenLabs keys, auto-paste.
 - 100% local and offline by default — no API, no subscription required.

@@ -32,6 +32,10 @@
 #   VOICETYPE_FORMAT    preset formatowania LLM po transkrypcji (np. 'email'); można też podać
 #                       jako argument CLI: --format <nazwa>. Puste (domyślnie) = brak formatowania,
 #                       zero zmiany zachowania i zero dodatkowego opóźnienia/kosztu.
+#   VOICETYPE_LIVE      1 = transkrypcja na żywo: fraza zamknięta pauzą jest transkrybowana i wklejana
+#                       w trakcie mówienia, STOP domyka tylko ostatnią. Wymaga python3; wyłączone przy
+#                       --format. Gdy live nic nie da, STOP transkrybuje całe nagranie jak zwykle.
+#   VOICETYPE_INPUT_FILE  (debug) plik odtwarzany w czasie rzeczywistym zamiast mikrofonu
 #   VOICETYPE_DEBUG     1 = pisz diagnostykę do $VOICETYPE_DIR/debug.log (mic, głośność, surowy
 #                       stderr ffmpeg/whisper-cli, RAW/TEXT transkryptu). Domyślnie 0 = brak zmiany
 #                       zachowania/narzutu. Do debugowania „nic nie rozpoznano” mimo mówienia.
@@ -92,6 +96,10 @@ FORMAT="${VOICETYPE_FORMAT:-}"
 FORMAT_URL="${VOICETYPE_FORMAT_URL:-https://api.groq.com/openai/v1/chat/completions}"
 FORMAT_MODEL="${VOICETYPE_FORMAT_MODEL:-llama-3.3-70b-versatile}"
 PROMPTS_DIR="${VOICETYPE_PROMPTS_DIR:-$HOME/.voicetype/prompts}"
+# live (opcjonalne, off domyślnie)
+LIVE="${VOICETYPE_LIVE:-0}"
+INPUT_FILE="${VOICETYPE_INPUT_FILE:-}"
+LIVE_SEGMENTER="${VOICETYPE_LIVE_SEGMENTER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/live_segment.py}"
 # debug (opcjonalne, off domyślnie — zero zmiany zachowania)
 DEBUG="${VOICETYPE_DEBUG:-0}"
 # deepgram
@@ -104,6 +112,11 @@ PIDFILE="$WORKDIR/ffmpeg.pid"
 WAV="$WORKDIR/rec.wav"
 OUT="$WORKDIR/out"   # whisper-cli -of -> $OUT.txt
 DEBUG_LOG="$WORKDIR/debug.log"
+LIVE_DIR="$WORKDIR/live"            # seg-NNNN.wav z segmentera, text = wklejony dotąd tekst, done = koniec
+LIVE_PCM="$WORKDIR/live.pcm"
+LIVE_STOP="$WORKDIR/live.stop"
+LIVE_WORKER_PID="$WORKDIR/live-worker.pid"
+LIVE_SEGMENTER_PID="$WORKDIR/live-segmenter.pid"
 
 dbg() { [ "$DEBUG" = "1" ] && printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$DEBUG_LOG"; return 0; }
 
@@ -116,7 +129,11 @@ set_state() { # $1 = stan, $2 = komunikat, $3 = pid procesu do pilnowania (domy�
 }
 state_name() { sed -n 's/.*"state":"\([a-z]*\)".*/\1/p' "$STATE_FILE" 2>/dev/null; }
 # Wyjście w trakcie transkrypcji bez rozstrzygnięcia = padła, nie "wciąż trwa".
-on_stop_exit() { [ "$(state_name)" = transcribing ] && set_state error "Transkrypcja nieudana"; return 0; }
+on_stop_exit() {
+  live_kill
+  [ "$(state_name)" = transcribing ] && set_state error "Transkrypcja nieudana"
+  return 0
+}
 
 notify() { # $1 = treść, $2 = (opcjonalnie) nazwa dźwięku
   if [ -n "${2:-}" ]; then
@@ -251,10 +268,11 @@ transcribe_parakeet() {
   if ! command -v "$PARAKEET_BIN" >/dev/null 2>&1; then
     notify "Parakeet: brak '$PARAKEET_BIN' (pip install parakeet-mlx)"; return 1
   fi
-  rm -f "$WORKDIR/rec.txt"
+  local txt; txt="$WORKDIR/$(basename "${WAV%.*}").txt"
+  rm -f "$txt"
   "$PARAKEET_BIN" "$WAV" --model "$PARAKEET_MODEL" --output-format txt --output-dir "$WORKDIR" >/dev/null 2>&1 \
     || { notify "Parakeet: transkrypcja nieudana ❌"; return 1; }
-  cat "$WORKDIR/rec.txt" 2>/dev/null
+  cat "$txt" 2>/dev/null
 }
 
 # Transkrypcja w chmurze (endpoint zgodny z OpenAI /audio/transcriptions: Groq, OpenAI, …).
@@ -319,6 +337,66 @@ format_llm() {
   printf '%s' "$out"
 }
 
+# Backend wybrany przez VOICETYPE_BACKEND, na pliku $WAV.
+transcribe_current() {
+  case "$BACKEND" in
+    parakeet)          transcribe_parakeet ;;
+    cloud|openai|groq) transcribe_cloud ;;
+    deepgram)          transcribe_deepgram ;;
+    elevenlabs)        transcribe_elevenlabs ;;
+    *)                 transcribe_local ;;   # whisper / local (domyślnie)
+  esac
+}
+
+# Surowy wynik backendu -> jedna linia tekstu bez znaczników typu [BLANK_AUDIO].
+clean_text() {
+  sed -e 's/\[BLANK_AUDIO\]//g' -e 's/\[.*\]//g' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | sed '/^$/d' | paste -sd ' ' - | tr -s ' '
+}
+
+paste_text() { # $1 = tekst: do schowka i (gdy VOICETYPE_PASTE=1) Cmd+V w miejsce kursora
+  printf '%s' "$1" | pbcopy
+  if [ "$PASTE" = "1" ]; then
+    osascript -e 'tell application "System Events" to keystroke "v" using command down' >/dev/null 2>&1 || true
+  fi
+}
+
+live_enabled() { [ "$LIVE" = "1" ] && [ -z "$FORMAT" ] && command -v python3 >/dev/null 2>&1 && [ -f "$LIVE_SEGMENTER" ]; }
+
+# Transkrybuje i wkleja segmenty seg-NNNN.wav w kolejności, aż segmenter zgłosi "done".
+live_worker() {
+  local n=1 seg raw text
+  : > "$LIVE_DIR/text"
+  while :; do
+    seg=$(printf '%s/seg-%04d.wav' "$LIVE_DIR" "$n")
+    if [ -f "$seg" ]; then
+      raw=$(WAV="$seg" transcribe_current) || raw=""
+      text=$(printf '%s' "$raw" | clean_text)
+      if [ -n "$text" ] && ! is_phantom "$text"; then
+        paste_text "$text "
+        printf '%s ' "$text" >> "$LIVE_DIR/text"
+      fi
+      dbg "live: seg $n -> [$text]"
+      n=$((n + 1))
+    elif [ -f "$LIVE_DIR/done" ]; then
+      break
+    else
+      sleep 0.1
+    fi
+  done
+}
+
+# Pomocnicy live zabijani przy każdym wyjściu ze STOP (np. cisza z mikrofonu), żeby nie zostały sieroty.
+live_kill() {
+  local f pid
+  for f in "$LIVE_WORKER_PID" "$LIVE_SEGMENTER_PID"; do
+    pid=$(cat "$f" 2>/dev/null) && kill "$pid" 2>/dev/null
+    rm -f "$f"
+  done
+  return 0
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -337,6 +415,7 @@ main() {
     kill -KILL "$PID" 2>/dev/null || true
     rm -f "$PIDFILE"
     set_state transcribing   # od razu: recorder już nie żyje, frontend nie może tego wziąć za awarię
+    trap on_stop_exit EXIT
 
     if [ ! -s "$WAV" ]; then dbg "STOP: brak $WAV"; set_state error "Brak nagrania"; notify "Brak nagrania 🤷"; exit 0; fi
 
@@ -359,22 +438,24 @@ main() {
       notify "🔇 Cisza z '$DEV_USED' (${MAXVOL} dB) — sprawdź mikrofon / zgodę na Mikrofon"
       exit 0
     fi
-    trap on_stop_exit EXIT
     notify "⏳ Transkrybuję… (${DEV_USED})"
 
-    case "$BACKEND" in
-      parakeet)          RAW=$(transcribe_parakeet)   || exit 1 ;;
-      cloud|openai|groq) RAW=$(transcribe_cloud)      || exit 1 ;;
-      deepgram)          RAW=$(transcribe_deepgram)   || exit 1 ;;
-      elevenlabs)        RAW=$(transcribe_elevenlabs) || exit 1 ;;
-      *)                 RAW=$(transcribe_local)      || exit 1 ;;   # whisper / local (domyślnie)
-    esac
+    LIVE_PASTED=0
+    RAW=""
+    if [ -f "$LIVE_WORKER_PID" ]; then
+      touch "$LIVE_STOP"
+      LIVE_PID=$(cat "$LIVE_WORKER_PID" 2>/dev/null)
+      while kill -0 "$LIVE_PID" 2>/dev/null; do sleep 0.1; done   # worker domyka ostatnią frazę
+      RAW=$(cat "$LIVE_DIR/text" 2>/dev/null)
+      [ -n "$RAW" ] && LIVE_PASTED=1
+      live_kill
+    fi
+    if [ "$LIVE_PASTED" = 0 ]; then
+      RAW=$(transcribe_current) || exit 1
+    fi
     dbg "STOP: backend=$BACKEND RAW=[$RAW]"
 
-    TEXT=$(printf '%s' "$RAW" \
-           | sed -e 's/\[BLANK_AUDIO\]//g' -e 's/\[.*\]//g' \
-           | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-           | sed '/^$/d' | paste -sd ' ' - | tr -s ' ')
+    TEXT=$(printf '%s' "$RAW" | clean_text)
 
     # Całe wyjście to fantom Whispera z ciszy (VAD go zwykle ubija, to siatka bezpieczeństwa
     # także dla backendów chmurowych bez VAD) -> nie wklejaj.
@@ -415,9 +496,10 @@ main() {
       fi
     fi
 
-    printf '%s' "$TEXT" | pbcopy
-    if [ "$PASTE" = "1" ]; then
-      osascript -e 'tell application "System Events" to keystroke "v" using command down' >/dev/null 2>&1 || true
+    if [ "$LIVE_PASTED" = 1 ]; then
+      printf '%s' "$TEXT" | pbcopy   # fraza po frazie już wklejona; w schowku zostaje całość
+    else
+      paste_text "$TEXT"
     fi
     set_state idle
     notify "✅ ${TEXT:0:90}"
@@ -428,7 +510,7 @@ main() {
   # ── Gałąź START: rozpocznij nagrywanie ───────────────────────────────────────
   # ':default' avfoundation = indeks [0] (często wirtualny, niemy), NIE systemowy default.
   # Auto-wybieramy realny mikrofon (wpięty USB → USB; odłączony → wbudowany) i podajemy po nazwie.
-  if [ "$MIC" = ":default" ]; then
+  if [ "$MIC" = ":default" ] && [ -z "$INPUT_FILE" ]; then
     DEV_NAME=$(resolve_auto_mic)
     if [ -n "$DEV_NAME" ]; then MIC=":$DEV_NAME"; fi
   fi
@@ -440,10 +522,24 @@ main() {
   # stderr ffmpeg zawsze łapany (tanie): pozwala wykryć znany bug avfoundation/USB audio
   # ("Invalid PCM packet... size 2 but at least 3 expected" — device raportuje 24-bit,
   # dostarcza 16-bit; cały strumień to bajtowy śmieć -> Whisper na nim halucynuje/nic nie widzi).
+  IN_ARGS=(-f avfoundation -i "$MIC")
+  [ -n "$INPUT_FILE" ] && IN_ARGS=(-re -stream_loop -1 -i "$INPUT_FILE")
+  LIVE_OUT=()
+  rm -rf "$LIVE_DIR" "$LIVE_PCM" "$LIVE_STOP" "$LIVE_WORKER_PID" "$LIVE_SEGMENTER_PID"
+  if live_enabled; then
+    mkdir -p "$LIVE_DIR"
+    LIVE_OUT=(-f s16le -ar 16000 -ac 1 -y "$LIVE_PCM")   # drugie wyjście ffmpeg: surowe PCM dla segmentera
+  fi
   nohup ffmpeg -nostdin -hide_banner -loglevel warning \
-    -f avfoundation -i "$MIC" -ar 16000 -ac 1 -y "$WAV" >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
+    "${IN_ARGS[@]}" -ar 16000 -ac 1 -y "$WAV" "${LIVE_OUT[@]}" >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
   REC_PID=$!
   echo "$REC_PID" > "$PIDFILE"
+  if [ ${#LIVE_OUT[@]} -gt 0 ]; then
+    nohup python3 "$LIVE_SEGMENTER" "$LIVE_PCM" "$LIVE_DIR" "$LIVE_STOP" >/dev/null 2>>"$WORKDIR/live.log" </dev/null &
+    echo $! > "$LIVE_SEGMENTER_PID"
+    ( trap '' HUP; live_worker ) >/dev/null 2>&1 </dev/null &
+    echo $! > "$LIVE_WORKER_PID"
+  fi
   set_state recording "" "$REC_PID"
   notify "🎙️ Nagrywam z '${MIC#:}'… (hotkey = stop)" "Tink"
 

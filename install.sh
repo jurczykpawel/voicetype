@@ -148,6 +148,7 @@ fi
 mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 fetch "engine/voice-type.sh" "$ENGINE"
 chmod +x "$ENGINE"
+fetch "engine/live_segment.py" "$INSTALL_DIR/live_segment.py"   # live mode (VOICETYPE_LIVE=1)
 ln -sf "$ENGINE" "$BIN_DIR/voicetype"
 
 # Persist the default backend (env vars at runtime still override via ${VAR:=...}).

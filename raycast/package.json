@@ -127,6 +127,15 @@
       "required": false
     },
     {
+      "name": "live",
+      "title": "Live mode",
+      "label": "Transcribe phrase by phrase while speaking (needs python3)",
+      "description": "Each phrase closed by a pause is transcribed and pasted while you keep talking, so stopping only finishes the last one. Off for the email command.",
+      "type": "checkbox",
+      "default": false,
+      "required": false
+    },
+    {
       "name": "paste",
       "title": "Auto-paste",
       "label": "Paste transcript at cursor (Cmd+V)",
@@ -154,7 +163,7 @@
     }
   },
   "scripts": {
-    "sync-engine": "cp ../engine/voice-type.sh assets/voice-type.sh && chmod +x assets/voice-type.sh",
+    "sync-engine": "cp ../engine/voice-type.sh ../engine/live_segment.py assets/ && chmod +x assets/voice-type.sh",
     "build": "npm run sync-engine && ray build",
     "dev": "npm run sync-engine && ray develop",
     "test": "node --experimental-strip-types --test \"test/*.test.mts\"",
