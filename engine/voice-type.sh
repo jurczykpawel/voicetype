@@ -217,7 +217,8 @@ is_phantom() {
 
 # Transkrypcja lokalna (whisper.cpp) -> surowy tekst na stdout. VAD gdy model dostępny.
 transcribe_local() {
-  local args=(-m "$MODEL" -f "$WAV" -l "$LANG_CODE" -nt -np -otxt -of "$OUT")
+  # -mc 0: bez dokładania poprzedniego tekstu do okna — domyślnie Whisper potrafi pominąć całe zdania
+  local args=(-m "$MODEL" -f "$WAV" -l "$LANG_CODE" -nt -np -otxt -of "$OUT" -mc 0)
   # pad 200ms: default 30ms clips short words (single-letter "w"/"z") at segment edges
   local vad_on=0
   ensure_vad_model && { args+=(--vad --vad-model "$VAD_MODEL" --vad-speech-pad-ms 200); vad_on=1; }
