@@ -536,7 +536,7 @@ main() {
     LIVE_OUT=(-f s16le -ar 16000 -ac 1 -y "$LIVE_PCM")   # drugie wyjście ffmpeg: surowe PCM dla segmentera
   fi
   nohup ffmpeg -nostdin -hide_banner -loglevel warning \
-    "${IN_ARGS[@]}" -ar 16000 -ac 1 -y "$WAV" "${LIVE_OUT[@]}" >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
+    "${IN_ARGS[@]}" -ar 16000 -ac 1 -y "$WAV" ${LIVE_OUT[@]+"${LIVE_OUT[@]}"} >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
   REC_PID=$!
   echo "$REC_PID" > "$PIDFILE"
   if [ ${#LIVE_OUT[@]} -gt 0 ]; then

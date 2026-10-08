@@ -68,5 +68,13 @@ sleep 1
 ( main ) >/dev/null
 assert_eq "fallback transcribes whole recording and pastes it" "całe nagranie" "$(tr -d '\n|' < "$PASTES")"
 
+# 5. START bez live (domyślnie) też nagrywa — macOS /bin/bash 3.2 wywala pustą tablicę przy set -u.
+rm -rf "$LIVE_DIR"; rm -f "$PIDFILE" "$WAV"; LIVE=0
+( main ) >/dev/null
+for _ in $(seq 1 100); do [ -s "$WAV" ] && break; sleep 0.1; done
+assert_eq "START without live records" "yes" "$([ -s "$WAV" ] && echo yes || echo no)"
+assert_eq "START without live starts no live helpers" "no" "$([ -f "$LIVE_WORKER_PID" ] && echo yes || echo no)"
+kill "$(cat "$PIDFILE")" 2>/dev/null
+
 rm -rf "$VOICETYPE_DIR"
 exit $FAIL

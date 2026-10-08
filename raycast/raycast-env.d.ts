@@ -28,6 +28,8 @@ type ExtensionPreferences = {
   "deepgramKey": string,
   /** ElevenLabs API key - API key for the ElevenLabs Scribe backend. */
   "elevenlabsKey": string,
+  /** Live mode - Each phrase closed by a pause is transcribed and pasted while you keep talking, so stopping only finishes the last one. Off for the email command. */
+  "live": boolean,
   /** Auto-paste - When on, the transcript is pasted into the focused app. When off, it only lands on the clipboard. */
   "paste": boolean
 }
@@ -38,6 +40,10 @@ declare type Preferences = ExtensionPreferences
 declare namespace Preferences {
   /** Preferences accessible in the `toggle` command */
   export type Toggle = ExtensionPreferences & {}
+  /** Preferences accessible in the `toggle-email` command */
+  export type ToggleEmail = ExtensionPreferences & {}
+  /** Preferences accessible in the `status` command */
+  export type Status = ExtensionPreferences & {}
   /** Preferences accessible in the `history` command */
   export type History = ExtensionPreferences & {}
 }
@@ -45,6 +51,10 @@ declare namespace Preferences {
 declare namespace Arguments {
   /** Arguments passed to the `toggle` command */
   export type Toggle = {}
+  /** Arguments passed to the `toggle-email` command */
+  export type ToggleEmail = {}
+  /** Arguments passed to the `status` command */
+  export type Status = {}
   /** Arguments passed to the `history` command */
   export type History = {}
 }
