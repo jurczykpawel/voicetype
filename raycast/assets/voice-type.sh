@@ -35,6 +35,8 @@
 #   VOICETYPE_LIVE      1 = transkrypcja na żywo: fraza zamknięta pauzą jest transkrybowana i wklejana
 #                       w trakcie mówienia, STOP domyka tylko ostatnią. Wymaga python3; wyłączone przy
 #                       --format. Gdy live nic nie da, STOP transkrybuje całe nagranie jak zwykle.
+#   VOICETYPE_START_CHECK_SECONDS  ile sekund po starcie ffmpeg sprawdzać, czy strumień z USB nie jest śmieciem
+#                       (domyślnie 1.0); przy błędzie urządzenie jest otwierane ponownie (max 3 próby)
 #   VOICETYPE_INPUT_FILE  (debug) plik odtwarzany w czasie rzeczywistym zamiast mikrofonu
 #   VOICETYPE_DEBUG     1 = pisz diagnostykę do $VOICETYPE_DIR/debug.log (mic, głośność, surowy
 #                       stderr ffmpeg/whisper-cli, RAW/TEXT transkryptu). Domyślnie 0 = brak zmiany
@@ -96,6 +98,8 @@ FORMAT="${VOICETYPE_FORMAT:-}"
 FORMAT_URL="${VOICETYPE_FORMAT_URL:-https://api.groq.com/openai/v1/chat/completions}"
 FORMAT_MODEL="${VOICETYPE_FORMAT_MODEL:-llama-3.3-70b-versatile}"
 PROMPTS_DIR="${VOICETYPE_PROMPTS_DIR:-$HOME/.voicetype/prompts}"
+FFMPEG_BIN="${VOICETYPE_FFMPEG:-ffmpeg}"   # nagrywanie; atrapa w testach
+START_CHECK="${VOICETYPE_START_CHECK_SECONDS:-1.0}"
 # live (opcjonalne, off domyślnie)
 LIVE="${VOICETYPE_LIVE:-0}"
 INPUT_FILE="${VOICETYPE_INPUT_FILE:-}"
@@ -125,17 +129,30 @@ LIVE_SEGMENTER_PID="$WORKDIR/live-segmenter.pid"
 
 dbg() { [ "$DEBUG" = "1" ] && printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$DEBUG_LOG"; return 0; }
 
+# Trwały dziennik zdarzeń (zawsze włączony, z limitem rozmiaru): dlaczego pojawiło się ⚠️ i co robił silnik.
+EVENTS_LOG="$WORKDIR/events.log"
+EVENTS_MAX_BYTES=262144
+log_event() {
+  printf '%s [%s] %s\n' "$(date '+%F %T')" "$$" "$*" >> "$EVENTS_LOG"
+  if [ "$(wc -c < "$EVENTS_LOG")" -gt "$EVENTS_MAX_BYTES" ]; then
+    tail -c 131072 "$EVENTS_LOG" | tail -n +2 > "$EVENTS_LOG.tmp" && mv "$EVENTS_LOG.tmp" "$EVENTS_LOG"
+  fi
+  return 0
+}
+
 STATE_FILE="$WORKDIR/state"
 # Stan dla frontendów (menu bar Raycasta): JSON {state,pid,since,msg}, state = idle|recording|transcribing|error.
 set_state() { # $1 = stan, $2 = komunikat, $3 = pid procesu do pilnowania (domyślnie ten silnik)
   local msg; msg=$(printf '%s' "${2:-}" | tr -d '"\\\n')
   printf '{"state":"%s","pid":%s,"since":%s,"msg":"%s"}\n' "$1" "${3:-$$}" "$(date +%s)" "$msg" \
     > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+  log_event "state=$1${msg:+ msg=$msg}"
 }
 state_name() { sed -n 's/.*"state":"\([a-z]*\)".*/\1/p' "$STATE_FILE" 2>/dev/null; }
 # Wyjście w trakcie transkrypcji bez rozstrzygnięcia = padła, nie "wciąż trwa".
 on_stop_exit() {
   live_kill
+  [ "$(state_name)" = transcribing ] && log_event "stop: engine exited before finishing the transcription"
   [ "$(state_name)" = transcribing ] && set_state error "Transkrypcja nieudana"
   return 0
 }
@@ -258,12 +275,13 @@ transcribe_local() {
   [ -n "$PROMPT" ] && args+=(--prompt "$PROMPT")
   dbg "transcribe_local: vad=$vad_on args=[${args[*]}]"
   local rc
-  if [ "$DEBUG" = "1" ]; then
-    whisper-cli "${args[@]}" >> "$WORKDIR/debug-whisper.log" 2>&1; rc=$?
-  else
-    whisper-cli "${args[@]}" >/dev/null 2>&1; rc=$?
+  whisper-cli "${args[@]}" > "$WORKDIR/whisper-last.log" 2>&1; rc=$?
+  [ "$DEBUG" = "1" ] && cat "$WORKDIR/whisper-last.log" >> "$WORKDIR/debug-whisper.log"
+  if [ "$rc" -ne 0 ]; then
+    log_event "whisper-cli failed rc=$rc: $(tail -n 3 "$WORKDIR/whisper-last.log" | tr '\n' ' ' | cut -c1-300)"
+    notify "Whisper: transkrypcja nieudana ❌"
+    return 1
   fi
-  [ "$rc" -eq 0 ] || { notify "Whisper: transkrypcja nieudana ❌"; return 1; }
   cat "$OUT.txt" 2>/dev/null
 }
 
@@ -440,6 +458,7 @@ main() {
                     | sed -n 's/.*max_volume: \(-*[0-9.]*\) dB/\1/p')
       dbg "STOP: mic=$DEV_USED wav_duration=$DUR maxvol_whole=${MAXVOL}dB maxvol_first500ms=${MAXVOL_HEAD}dB maxvol_last500ms=${MAXVOL_TAIL}dB"
     fi
+    log_event "stop: mic=$DEV_USED backend=$BACKEND wav_bytes=$(wc -c < "$WAV") maxvol=${MAXVOL}dB stream_errors=$(grep -c 'Invalid PCM packet' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null)"
     if [ -n "$MAXVOL" ] && awk "BEGIN{exit !($MAXVOL < -70)}"; then
       dbg "STOP: straż ciszy zadziałała (${MAXVOL}dB < -70dB) -> abort"
       set_state error "Cisza z '$DEV_USED' (${MAXVOL} dB)"
@@ -522,6 +541,7 @@ main() {
     DEV_NAME=$(resolve_auto_mic)
     if [ -n "$DEV_NAME" ]; then MIC=":$DEV_NAME"; fi
   fi
+  log_event "start: mic=${MIC#:} backend=$BACKEND live=$LIVE"
   dbg "START: resolved mic='${MIC#:}' priority='$MIC_PRIORITY' avoid='$MIC_AVOID' format='$FORMAT'"
   printf '%s' "${MIC#:}" > "$WORKDIR/mic"   # zapamiętaj urządzenie dla gałęzi STOP
   printf '%s' "$FORMAT" > "$WORKDIR/format"   # zapamiętaj wybrany preset dla gałęzi STOP
@@ -538,29 +558,39 @@ main() {
     mkdir -p "$LIVE_DIR"
     LIVE_OUT=(-f s16le -ar 16000 -ac 1 -y "$LIVE_PCM")   # drugie wyjście ffmpeg: surowe PCM dla segmentera
   fi
-  nohup ffmpeg -nostdin -hide_banner -loglevel warning \
-    "${IN_ARGS[@]}" -ar 16000 -ac 1 -y "$WAV" ${LIVE_OUT[@]+"${LIVE_OUT[@]}"} >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
-  REC_PID=$!
-  echo "$REC_PID" > "$PIDFILE"
+  # Znany błąd avfoundation/USB: ffmpeg dekoduje strumień złym rozmiarem próbki ("Invalid PCM packet") od pierwszego
+  # pakietu, cały plik to śmieć. Widać go ok. 0,7 s po starcie, a ponowne otwarcie urządzenia zwykle go usuwa.
+  attempt=1
+  while :; do
+    : > "$WORKDIR/ffmpeg-rec.log"
+    nohup "$FFMPEG_BIN" -nostdin -hide_banner -loglevel warning \
+      "${IN_ARGS[@]}" -ar 16000 -ac 1 -y "$WAV" ${LIVE_OUT[@]+"${LIVE_OUT[@]}"} >> "$WORKDIR/ffmpeg-rec.log" 2>&1 &
+    REC_PID=$!
+    echo "$REC_PID" > "$PIDFILE"
+    set_state recording "" "$REC_PID"
+    glitch=0
+    for _ in $(seq 1 "$(awk -v s="$START_CHECK" 'BEGIN { printf "%d", s * 10 }')"); do
+      sleep 0.1
+      if grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then glitch=1; break; fi
+    done
+    [ "$glitch" = 0 ] && break
+    log_event "recorder restart: usb stream glitch on attempt $attempt (mic=${MIC#:})"
+    kill -KILL "$REC_PID" 2>/dev/null; rm -f "$PIDFILE"
+    if [ "$attempt" -ge 3 ]; then
+      set_state error "Błąd przechwytywania audio z mikrofonu (USB) po 3 próbach"
+      notify "⚠️ Błąd audio USB mimo 3 prób — odepnij i wepnij mikrofon" "Basso"
+      exit 0
+    fi
+    attempt=$((attempt + 1)); sleep 0.3
+  done
+  [ "$attempt" -gt 1 ] && log_event "recorder recovered on attempt $attempt"
+  notify "🎙️ Nagrywam z '${MIC#:}'… (hotkey = stop)" "Tink"
   if [ ${#LIVE_OUT[@]} -gt 0 ]; then
     nohup python3 "$LIVE_SEGMENTER" "$LIVE_PCM" "$LIVE_DIR" "$LIVE_STOP" >/dev/null 2>>"$WORKDIR/live.log" </dev/null &
     echo $! > "$LIVE_SEGMENTER_PID"
     ( trap '' HUP; live_worker ) >/dev/null 2>&1 </dev/null &
     echo $! > "$LIVE_WORKER_PID"
   fi
-  set_state recording "" "$REC_PID"
-  notify "🎙️ Nagrywam z '${MIC#:}'… (hotkey = stop)" "Tink"
-
-  # Wczesne ostrzeżenie o uszkodzonym strumieniu (patrz komentarz przy ffmpeg-rec.log wyżej):
-  # błąd sypie się co ~150-200ms, więc 1.5s wystarczy żeby złapać go zanim zmarnujesz nagranie.
-  # Osobny proces w tle -> START wraca natychmiast, to tylko dogania z opóźnieniem.
-  ( sleep 1.5
-    if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$REC_PID" ] && kill -0 "$REC_PID" 2>/dev/null \
-       && grep -qE 'Invalid (PCM packet|data found when processing input)' "$WORKDIR/ffmpeg-rec.log" 2>/dev/null; then
-      set_state error "Błąd audio USB — przerwij i nagraj ponownie" "$REC_PID"
-      notify "⚠️ Błąd audio USB — przerwij i nagraj ponownie (hotkey = stop)" "Basso"
-    fi
-  ) &
   exit 0
 }
 

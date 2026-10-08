@@ -14,6 +14,8 @@
 - Raycast: engine timeout raised from 2 to 10 minutes so long dictations are not killed mid-transcription.
 - Live mode (macOS, opt-in via `VOICETYPE_LIVE=1` or the Raycast "Live mode" checkbox): each phrase closed by a pause (or every 8 s of continuous speech) is transcribed and pasted while you speak; stopping finishes only the last phrase, and falls back to the whole recording if live produced nothing.
 - Fix: text copied to the clipboard keeps Polish characters when the engine starts without a UTF-8 locale (Raycast, Keyboard Maestro), instead of turning "ę" into "ƒô".
+- Fix: a recording that starts with a corrupt USB audio stream (ffmpeg/avfoundation "Invalid PCM packet", seen on roughly 1 in 5 opens of a USB microphone) is detected within about a second and the device is reopened, up to 3 times, instead of silently producing an unusable recording. The "recording" sound now plays once the stream is confirmed healthy.
+- Persistent event log (`events.log` in the work dir, size-capped, always on): every state change, recorder restarts, stop facts (mic, size, level, stream errors) and whisper-cli failures with their last output. The error menu in Raycast has "Show log".
 - Custom vocabulary prompt to bias spelling of names/terms.
 - Preferences: backend, language, microphone, custom vocabulary, model path, cloud + Deepgram + ElevenLabs keys, auto-paste.
 - 100% local and offline by default — no API, no subscription required.

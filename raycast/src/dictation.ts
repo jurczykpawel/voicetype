@@ -39,6 +39,7 @@ const HISTORY_LIMIT = 100;
 
 export const WORKDIR = join(environment.supportPath, "rec");
 export const STATE_FILE = join(WORKDIR, "state");
+export const EVENTS_FILE = join(WORKDIR, "events.log");
 const PIDFILE = join(WORKDIR, "ffmpeg.pid");
 
 // Long dictation + slow backend must not be killed halfway; a truly stuck engine still surfaces as an error.

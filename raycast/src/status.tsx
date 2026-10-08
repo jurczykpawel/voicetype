@@ -1,7 +1,7 @@
-import { MenuBarExtra, Icon } from "@raycast/api";
+import { MenuBarExtra, Icon, open } from "@raycast/api";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolveStatus } from "./status-logic";
-import { STATE_FILE } from "./dictation";
+import { STATE_FILE, EVENTS_FILE } from "./dictation";
 
 function readState(): string | null {
   try {
@@ -45,6 +45,11 @@ export default function Status() {
       {status.phase === "error" && (
         <>
           <MenuBarExtra.Item title={status.message} />
+          <MenuBarExtra.Item
+            title="Show log"
+            icon={Icon.Document}
+            onAction={() => open(EVENTS_FILE)}
+          />
           <MenuBarExtra.Item
             title="Dismiss"
             icon={Icon.XMarkCircle}
