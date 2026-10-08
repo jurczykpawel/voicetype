@@ -25,8 +25,9 @@ pbcopy() { cat > "$CLIP"; }
 osascript() { cat "$CLIP" >> "$PASTES"; echo "|" >> "$PASTES"; }   # "Cmd+V": zapisuje, co aktualnie jest w schowku
 
 # 0. engine uruchamiany przez dowiązanie (np. z innego katalogu) znajduje segmenter obok prawdziwego pliku.
-ln -s "$PWD/voice-type.sh" "$VOICETYPE_DIR/linked-engine.sh"
-FOUND=$(VOICETYPE_DIR="$VOICETYPE_DIR/x" bash -c 'source "$1"; echo "$LIVE_SEGMENTER"' _ "$VOICETYPE_DIR/linked-engine.sh")
+LINK="$VOICETYPE_DIR/linked-engine.sh"
+ln -s "$PWD/voice-type.sh" "$LINK"
+FOUND=$(VOICETYPE_DIR="$VOICETYPE_DIR/x" bash -c 'source "$1"; echo "$LIVE_SEGMENTER"' _ "$LINK")
 assert_eq "segmenter is found next to the real engine file" "$PWD/live_segment.py" "$FOUND"
 
 # 1. worker: segmenty w kolejności, bez wklejania pustych/śmieciowych.
