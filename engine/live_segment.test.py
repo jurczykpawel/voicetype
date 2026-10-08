@@ -45,7 +45,7 @@ class SegmenterTests(unittest.TestCase):
             self.assertAlmostEqual(seconds(p), 1.0 + 0.24 + 0.2, delta=0.1)
 
     def test_short_pause_does_not_split(self):
-        phrases = run_all(quiet(1) + tone(1) + quiet(0.4) + tone(1) + quiet(1))
+        phrases = run_all(quiet(1) + tone(1) + quiet(0.3) + tone(1) + quiet(1))
         self.assertEqual(len(phrases), 1)
 
     def test_click_is_ignored(self):
@@ -53,8 +53,14 @@ class SegmenterTests(unittest.TestCase):
 
     def test_long_speech_is_cut(self):
         phrases = run_all(quiet(0.5) + tone(45) + quiet(1))
-        self.assertGreaterEqual(len(phrases), 3)
-        self.assertTrue(all(seconds(p) <= 20.1 for p in phrases))
+        self.assertGreaterEqual(len(phrases), 5)
+        self.assertTrue(all(seconds(p) <= 8.1 for p in phrases))
+
+    def test_forced_cut_lands_on_the_quietest_spot(self):
+        # a 0.1 s dip is too short to count as a pause, so only the length cap can split this speech
+        phrases = run_all(quiet(0.5) + tone(7) + quiet(0.1, db=-60) + tone(5) + quiet(1))
+        self.assertGreaterEqual(len(phrases), 2)
+        self.assertLess(seconds(phrases[0]), 7.7)  # cut at the dip (~7.3 s), not at the 8 s cap
 
     def test_trailing_speech_is_flushed(self):
         phrases = run_all(quiet(1) + tone(1.5))

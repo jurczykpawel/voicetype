@@ -360,8 +360,11 @@ clean_text() {
     | sed '/^$/d' | paste -sd ' ' - | tr -s ' '
 }
 
+# pbcopy bez UTF-8 w środowisku (Raycast, Keyboard Maestro) czyta bajty jako MacRoman: "ę" -> "ƒô".
+clip_copy() { LC_ALL=en_US.UTF-8 pbcopy; }
+
 paste_text() { # $1 = tekst: do schowka i (gdy VOICETYPE_PASTE=1) Cmd+V w miejsce kursora
-  printf '%s' "$1" | pbcopy
+  printf '%s' "$1" | clip_copy
   if [ "$PASTE" = "1" ]; then
     osascript -e 'tell application "System Events" to keystroke "v" using command down' >/dev/null 2>&1 || true
   fi
@@ -502,7 +505,7 @@ main() {
     fi
 
     if [ "$LIVE_PASTED" = 1 ]; then
-      printf '%s' "$TEXT" | pbcopy   # fraza po frazie już wklejona; w schowku zostaje całość
+      printf '%s' "$TEXT" | clip_copy   # fraza po frazie już wklejona; w schowku zostaje całość
     else
       paste_text "$TEXT"
     fi

@@ -17,11 +17,12 @@ from collections import deque
 
 RATE = 16000
 FRAME = RATE // 50  # 20 ms
-PAUSE_FRAMES = 30  # 0.6 s of quiet closes a phrase
+PAUSE_FRAMES = 22  # 0.44 s of quiet closes a phrase
 LEAD_FRAMES = 12  # 0.24 s kept before the first loud frame
 TAIL_FRAMES = 10  # 0.2 s of the pause kept after the last loud frame
 MIN_SPEECH_FRAMES = 12  # shorter bursts (clicks, breaths) are dropped
-MAX_FRAMES = 20 * 50  # a phrase never exceeds 20 s
+MAX_FRAMES = 8 * 50  # a phrase never exceeds 8 s, so text keeps appearing during long runs of speech
+CUT_WINDOW = 75  # a forced cut lands on the quietest frame of the last 1.5 s
 FLOOR_WINDOW = 150  # noise floor = quiet tenth of the last 3 s
 SPEECH_MARGIN_DB = 9.0
 MIN_SPEECH_DB = -50.0
@@ -41,7 +42,7 @@ class Segmenter:
         self._carry = b""  # odd trailing byte of the previous chunk
         self._recent_db: deque = deque(maxlen=FLOOR_WINDOW)
         self._lead: deque = deque(maxlen=LEAD_FRAMES)
-        self._frames: list = []  # frames of the open phrase (lead included)
+        self._frames: list = []  # (samples, dB, is_speech) of the open phrase, lead included
         self._speech_frames = 0
         self._quiet_run = 0
         self._in_phrase = False
@@ -51,13 +52,33 @@ class Segmenter:
         floor = min(ordered[len(ordered) // 10], MAX_FLOOR_DB) if ordered else -100.0
         return db > max(floor + SPEECH_MARGIN_DB, MIN_SPEECH_DB)
 
+    @staticmethod
+    def _join(frames: list) -> array.array:
+        phrase = array.array("h")
+        for f, _db, _speech in frames:
+            phrase.extend(f)
+        return phrase
+
+    def _force_cut(self) -> "array.array | None":
+        """Splits an over-long phrase at its quietest recent frame; the rest stays open as the next phrase."""
+        start = max(0, len(self._frames) - CUT_WINDOW)
+        cut = min(range(start, len(self._frames)), key=lambda i: self._frames[i][1])
+        head, rest = self._frames[: cut + 1], self._frames[cut + 1 :]
+        phrase = self._join(head) if sum(1 for _f, _d, sp in head if sp) >= MIN_SPEECH_FRAMES else None
+        self._frames = rest
+        self._speech_frames = sum(1 for _f, _d, sp in rest if sp)
+        self._quiet_run = 0
+        for _f, _d, sp in reversed(rest):
+            if sp:
+                break
+            self._quiet_run += 1
+        return phrase
+
     def _close(self) -> "array.array | None":
         phrase = None
         if self._speech_frames >= MIN_SPEECH_FRAMES:
             end = len(self._frames) - max(0, self._quiet_run - TAIL_FRAMES)
-            phrase = array.array("h")
-            for f in self._frames[:end]:
-                phrase.extend(f)
+            phrase = self._join(self._frames[:end])
         self._frames = []
         self._speech_frames = 0
         self._quiet_run = 0
@@ -80,21 +101,25 @@ class Segmenter:
             if not self._in_phrase:
                 if speech:
                     self._in_phrase = True
-                    self._frames = list(self._lead) + [frame]
+                    self._frames = list(self._lead) + [(frame, db, True)]
                     self._speech_frames = 1
                     self._quiet_run = 0
                 else:
-                    self._lead.append(frame)
+                    self._lead.append((frame, db, False))
                 continue
-            self._frames.append(frame)
+            self._frames.append((frame, db, speech))
             if speech:
                 self._speech_frames += 1
                 self._quiet_run = 0
             else:
                 self._quiet_run += 1
-            if self._quiet_run >= PAUSE_FRAMES or len(self._frames) >= MAX_FRAMES:
+            if self._quiet_run >= PAUSE_FRAMES:
                 phrase = self._close()
                 self._lead.clear()
+                if phrase is not None:
+                    out.append(phrase)
+            elif len(self._frames) >= MAX_FRAMES:
+                phrase = self._force_cut()
                 if phrase is not None:
                     out.append(phrase)
         return out

@@ -136,7 +136,7 @@ Set env vars in the Keyboard Maestro action, your shell, or Raycast preferences:
 ## Live mode (macOS, optional)
 
 By default the whole recording is transcribed after you stop. With `VOICETYPE_LIVE=1` (or the
-**Live mode** checkbox in the Raycast extension) every phrase closed by a pause (about 0.6 s) is
+**Live mode** checkbox in the Raycast extension) every phrase closed by a pause (about 0.4 s; a long run of speech is also cut every 8 s at its quietest spot) is
 transcribed and pasted while you keep talking, so stopping only finishes the last phrase. Needs
 `python3`; it works with every backend, and is off with `--format`. If live produces no text, stopping
 transcribes the whole recording as usual. Text is pasted at the cursor as you speak, so keep the focus

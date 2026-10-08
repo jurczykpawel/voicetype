@@ -21,7 +21,7 @@ source ./voice-type.sh
 
 notify() { :; }
 PASTES="$VOICETYPE_DIR/pastes"; CLIP="$VOICETYPE_DIR/clip"
-pbcopy() { cat > "$CLIP"; }
+pbcopy() { printf '%s' "${LC_ALL:-unset}" > "$VOICETYPE_DIR/clip-locale"; cat > "$CLIP"; }   # bez UTF-8 pbcopy czyta bajty jako MacRoman
 osascript() { cat "$CLIP" >> "$PASTES"; echo "|" >> "$PASTES"; }   # "Cmd+V": zapisuje, co aktualnie jest w schowku
 
 # 0. engine uruchamiany przez dowiązanie (np. z innego katalogu) znajduje segmenter obok prawdziwego pliku.
@@ -37,6 +37,11 @@ transcribe_local() { case "$(basename "$WAV")" in seg-0001.wav) echo "pierwsza f
 live_worker
 assert_eq "worker pastes phrases in order, skipping empty ones" "pierwsza fraza |trzecia fraza |" "$(tr -d '\n' < "$PASTES" | sed 's/|/|/g')"
 assert_eq "worker keeps joined text" "pierwsza fraza trzecia fraza " "$(cat "$LIVE_DIR/text")"
+
+# 1b. schowek dostaje tekst z ustawionym UTF-8 (Raycast/KM startują bez LANG -> polskie znaki zamieniały się w "ƒô").
+unset LC_ALL
+paste_text "zażółć"
+assert_eq "clipboard written with a UTF-8 locale" "en_US.UTF-8" "$(cat "$VOICETYPE_DIR/clip-locale")"
 
 # 2. worker czeka na segmenty, które dochodzą później.
 rm -rf "$LIVE_DIR"; mkdir -p "$LIVE_DIR"; : > "$PASTES"
